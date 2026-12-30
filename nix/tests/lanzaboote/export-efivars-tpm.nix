@@ -14,9 +14,10 @@
     + ''
       machine.start()
 
-      # TODO: the other variables are not yet supported.
       expected_variables = [
-        "StubPcrKernelImage"
+        "StubPcrKernelImage",
+        "StubDevicePartUUID",
+        "StubImageIdentifier"
       ]
 
       # Debug all systemd loader specification GUID EFI variables loaded by the current environment.
