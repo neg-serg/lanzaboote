@@ -102,24 +102,20 @@ fn main() -> Status {
                 default_dropin_directory = None;
             }
 
-            // TODO: how to do the proper .as_ref()? Should I take AsRef in the call definition… ?
-            if let Ok(mut system_credentials) = discover_credentials(
-                &mut filesystem,
-                default_dropin_directory.as_ref().map(|x| x.as_ref()),
-            ) {
+            if let Ok(mut system_credentials) =
+                discover_credentials(&mut filesystem, default_dropin_directory.as_deref())
+            {
                 companions.append(&mut system_credentials);
             } else {
                 warn!("Failed to discover any system credential");
             }
 
-            if let Some(default_dropin_dir) = default_dropin_directory {
-                if let Ok(mut system_extensions) =
-                    discover_system_extensions(&mut filesystem, &default_dropin_dir)
-                {
-                    companions.append(&mut system_extensions);
-                } else {
-                    warn!("Failed to discover any system extension");
-                }
+            if let Ok(mut system_extensions) =
+                discover_system_extensions(&mut filesystem, default_dropin_directory.as_deref())
+            {
+                companions.append(&mut system_extensions);
+            } else {
+                warn!("Failed to discover any system extension");
             }
 
             if is_tpm_available {
