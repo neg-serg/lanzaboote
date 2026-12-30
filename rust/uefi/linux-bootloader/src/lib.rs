@@ -5,6 +5,7 @@ extern crate alloc;
 pub mod companions;
 pub mod cpio;
 pub mod efivars;
+pub mod encoding;
 pub mod linux_loader;
 pub mod measure;
 pub mod pe_loader;
