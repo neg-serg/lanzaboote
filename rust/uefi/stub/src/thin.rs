@@ -1,4 +1,4 @@
-use crate::common::{boot_linux_unchecked, get_cmdline, get_secure_boot_status};
+use crate::common::{boot_linux_unchecked, get_secure_boot_status};
 use alloc::{string::String, vec::Vec};
 use linux_bootloader::uefi_helpers::{ParsedPe, PeInMemory};
 use log::{error, warn};
@@ -97,10 +97,9 @@ fn check_hash(data: &[u8], expected_hash: Hash, name: &str) -> uefi::Result<()> 
 pub fn boot_linux(
     handle: Handle,
     components: UkiComponents,
+    cmdline: &[u8],
     dynamic_initrds: Vec<Vec<u8>>,
 ) -> uefi::Result<()> {
-    let cmdline = get_cmdline(&components.cmdline);
-
     let mut initrd_data = components.initrd_data;
 
     // Correctness: dynamic initrds are supposed to be validated by caller,
@@ -119,5 +118,5 @@ pub fn boot_linux(
         initrd_data.resize(initrd_data.len().next_multiple_of(4), 0);
     }
 
-    boot_linux_unchecked(handle, components.kernel_data, &cmdline, initrd_data)
+    boot_linux_unchecked(handle, components.kernel_data, cmdline, initrd_data)
 }

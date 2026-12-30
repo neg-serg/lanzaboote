@@ -109,6 +109,22 @@ bitflags! {
        const ThreePcrs = 1 << 3;
        /// Can we pass a random seed to the kernel?
        const RandomSeed = 1 << 4;
+       /// Do we pick up `.cmdline` from UKI addons?
+       const CmdlineAddons = 1 << 5;
+       /// Do we support extending the kernel cmdline from SMBIOS Type 11?
+       const CmdlineSmbios = 1 << 6;
+       /// Do we pick up `.dtb` from UKI addons?
+       const DevicetreeAddons = 1 << 7;
+       /// Are configuration extensions picked up from the boot partition?
+       const PickUpConfExts = 1 << 8;
+       /// Do we understand the `@N` profile selector?
+       const MultiProfileUki = 1 << 9;
+       /// Are `StubDevicePartUUID` and `StubImageIdentifier` set?
+       const ReportStubPartition = 1 << 10;
+       /// Is `StubDeviceURL` set for network boots?
+       const ReportUrl = 1 << 11;
+       /// Does the stub measure SMBIOS information?
+       const SmbiosMeasured = 1 << 12;
     }
 }
 
@@ -160,9 +176,7 @@ where
 }
 
 /// Exports systemd-stub style EFI variables
-pub fn export_efi_variables(stub_info_name: &str) -> Result<()> {
-    let stub_features: EfiStubFeatures = EfiStubFeatures::ReportBootPartition;
-
+pub fn export_efi_variables(stub_info_name: &str, stub_features: EfiStubFeatures) -> Result<()> {
     let loaded_image = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())?;
 
     let default_attributes =
@@ -262,6 +276,42 @@ pub fn export_efi_variables(stub_info_name: &str) -> Result<()> {
         &stub_features.bits().to_le_bytes(),
     )
     .ok();
+
+    // StubDevicePartUUID (unlike LoaderDevicePartUUID this is owned by the stub)
+    if let Some(device) = loaded_image.device()
+        && let Ok(guid) = disk_get_part_uuid(device)
+    {
+        let uuid_utf16: Vec<u8> = guid
+            .to_string()
+            .encode_utf16()
+            .flat_map(|c| c.to_le_bytes())
+            .collect();
+        runtime::set_variable(
+            cstr16!("StubDevicePartUUID"),
+            &BOOT_LOADER_VENDOR_UUID,
+            default_attributes,
+            &uuid_utf16,
+        )
+        .ok();
+    }
+    // StubImageIdentifier
+    if let Some(dp) = loaded_image.file_path()
+        && let Ok(dp_handle) = boot::get_handle_for_protocol::<DevicePathToText>()
+        && let Ok(dp_protocol) = boot::open_protocol_exclusive::<DevicePathToText>(dp_handle)
+        && let Ok(ps) = dp_protocol.convert_device_path_to_text(
+            dp,
+            uefi::proto::device_path::text::DisplayOnly(false),
+            uefi::proto::device_path::text::AllowShortcuts(false),
+        )
+    {
+        runtime::set_variable(
+            cstr16!("StubImageIdentifier"),
+            &BOOT_LOADER_VENDOR_UUID,
+            default_attributes,
+            cstr16_to_bytes(&ps),
+        )
+        .ok();
+    }
 
     Ok(())
 }

@@ -5,8 +5,9 @@ use uefi::{
     runtime::VariableVendor,
 };
 
+use linux_bootloader::encoding::utf16le_bytes_with_nul;
 use linux_bootloader::linux_loader::InitrdLoader;
-use linux_bootloader::measure::measure_boot_loader;
+use linux_bootloader::measure::{measure_boot_loader, measure_load_options};
 use linux_bootloader::pe_loader::Image;
 
 /// Obtain the kernel command line that should be used for booting.
@@ -16,8 +17,10 @@ use linux_bootloader::pe_loader::Image;
 ///
 /// If we read a user provided cmdline, we measure it into PCR4 to invalidate the PCR. This way we
 /// can support Measured Boot without Secure Boot while still giving users the option to edit the
-/// kernel cmdline on the fly for debugging.
-pub fn get_cmdline(embedded: &CStr16) -> Vec<u8> {
+/// kernel cmdline on the fly for debugging. We also measure it into PCR 12 like `systemd-stub`.
+///
+/// Returns `(cmdline, pcr12_cmdline_measurements)`.
+pub fn get_cmdline(embedded: &CStr16) -> (Vec<u8>, u32) {
     let secure_boot_enabled = get_secure_boot_status();
     if !secure_boot_enabled {
         let load_options = get_load_options();
@@ -25,15 +28,17 @@ pub fn get_cmdline(embedded: &CStr16) -> Vec<u8> {
             // The passed cmdline is allowed to be the same as the embedded one without needing to
             // be measured.
             if passed == embedded.as_bytes() {
-                return passed;
+                return (passed, 0);
             }
-            // Measuring is mandatory here. If the measurement fails, return the embedded cmdline.
+            // Measuring into PCR 4 is mandatory here. If the measurement fails, return the embedded cmdline.
             if measure_boot_loader(&passed, "Custom user provided kernel cmdline").is_ok() {
-                return passed;
+                let pcr12_measured =
+                    u32::from(measure_load_options(&utf16le_bytes_with_nul(&passed)).is_ok());
+                return (passed, pcr12_measured);
             }
         }
     }
-    embedded.as_bytes().to_vec()
+    (embedded.as_bytes().to_vec(), 0)
 }
 
 /// Obtain the load options of the currently loaded image.

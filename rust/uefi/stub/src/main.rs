@@ -9,13 +9,13 @@ mod random_seed;
 mod random_seed_uefi;
 mod thin;
 
-use crate::thin::UkiComponents;
+use crate::{common::get_cmdline, thin::UkiComponents};
 use alloc::vec::Vec;
 use linux_bootloader::companions::{
     discover_credentials, discover_system_extensions, get_default_dropin_directory,
 };
-use linux_bootloader::efivars::export_efi_variables;
-use linux_bootloader::measure::{measure_companion_initrds, measure_image};
+use linux_bootloader::efivars::{EfiStubFeatures, export_efi_variables};
+use linux_bootloader::measure::{export_pcr_variables, measure_companion_initrds, measure_image};
 use linux_bootloader::tpm::tpm_available;
 use linux_bootloader::uefi_helpers::booted_image_file;
 use log::{info, warn};
@@ -53,20 +53,30 @@ fn main() -> Status {
     let components = UkiComponents::load_from_pe(&pe_in_memory)
         .expect("Failed to extract configuration from binary and load kernel/initrd from disk. Did you run lzbt?");
 
-    if is_tpm_available {
+    let sections_measured = if is_tpm_available {
         info!("TPM available, will proceed to measurements.");
         // Iterate over unified sections and measure them
         // For now, ignore failures during measurements.
         // TODO: in the future, devise a threat model where this can fail
         // and ensure this hard-fail correctly.
-        let _ = measure_image(
+        measure_image(
             &pe_in_memory,
             &components.kernel_data,
             &components.initrd_data,
-        );
-    }
+        )
+        .unwrap_or(0)
+    } else {
+        0
+    };
 
-    if export_efi_variables(STUB_NAME).is_err() {
+    let stub_features = EfiStubFeatures::ReportBootPartition
+        | EfiStubFeatures::ReportStubPartition
+        | EfiStubFeatures::PickUpCredentials
+        | EfiStubFeatures::PickUpSysExts
+        | EfiStubFeatures::ThreePcrs
+        | EfiStubFeatures::RandomSeed;
+
+    if export_efi_variables(STUB_NAME, stub_features).is_err() {
         warn!(
             "Failed to export stub EFI variables, some features related to measured boot will not be available"
         );
@@ -75,6 +85,8 @@ fn main() -> Status {
     // A list of dynamically assembled initrds, e.g. credential initrds or system extension
     // initrds.
     let mut dynamic_initrds: Vec<Vec<u8>> = Vec::new();
+    let mut credentials_measured = 0;
+    let mut sysext_measured = 0;
 
     {
         // This is a block for doing filesystem operations once and for all, related to companion
@@ -85,22 +97,20 @@ fn main() -> Status {
 
         if let Ok(image_fs) = image_fs {
             let mut filesystem = uefi::fs::FileSystem::new(image_fs);
+
             random_seed_uefi::refresh_random_seed(&mut filesystem);
 
-            let default_dropin_directory;
-
-            if let Some(loaded_image_path) = pe_in_memory.file_path() {
-                let discovered_default_dropin_dir =
-                    get_default_dropin_directory(loaded_image_path, &mut filesystem);
-
-                if discovered_default_dropin_dir.is_err() {
-                    warn!("Failed to discover the default drop-in directory for companion files");
+            let default_dropin_directory = pe_in_memory.file_path().and_then(|p| {
+                match get_default_dropin_directory(p, &mut filesystem) {
+                    Ok(dir) => dir,
+                    Err(_) => {
+                        warn!(
+                            "Failed to discover the default drop-in directory for companion files"
+                        );
+                        None
+                    }
                 }
-
-                default_dropin_directory = discovered_default_dropin_dir.unwrap_or(None);
-            } else {
-                default_dropin_directory = None;
-            }
+            });
 
             if let Ok(mut system_credentials) =
                 discover_credentials(&mut filesystem, default_dropin_directory.as_deref())
@@ -121,7 +131,10 @@ fn main() -> Status {
             if is_tpm_available {
                 // TODO: in the future, devise a threat model where this can fail, see above
                 // measurements to understand the context.
-                let _ = measure_companion_initrds(&companions);
+                if let Ok((p, s)) = measure_companion_initrds(&companions) {
+                    credentials_measured = p;
+                    sysext_measured = s;
+                }
             }
 
             dynamic_initrds.append(
@@ -137,5 +150,13 @@ fn main() -> Status {
         }
     }
 
-    thin::boot_linux(boot::image_handle(), components, dynamic_initrds).status()
+    // Resolve cmdline outside the filesystem block: it opens LoadedImage.
+    let (cmdline, cmdline_measured) = get_cmdline(&components.cmdline);
+    export_pcr_variables(
+        sections_measured,
+        credentials_measured + cmdline_measured,
+        sysext_measured,
+    );
+
+    thin::boot_linux(boot::image_handle(), components, &cmdline, dynamic_initrds).status()
 }
