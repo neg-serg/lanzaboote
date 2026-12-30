@@ -5,6 +5,8 @@
 extern crate alloc;
 
 mod common;
+mod random_seed;
+mod random_seed_uefi;
 mod thin;
 
 use crate::thin::UkiComponents;
@@ -12,7 +14,7 @@ use alloc::vec::Vec;
 use linux_bootloader::companions::{
     discover_credentials, discover_system_extensions, get_default_dropin_directory,
 };
-use linux_bootloader::efivars::{EfiLoaderFeatures, export_efi_variables, get_loader_features};
+use linux_bootloader::efivars::export_efi_variables;
 use linux_bootloader::measure::{measure_companion_initrds, measure_image};
 use linux_bootloader::tpm::tpm_available;
 use linux_bootloader::uefi_helpers::booted_image_file;
@@ -64,13 +66,6 @@ fn main() -> Status {
         );
     }
 
-    if let Ok(features) = get_loader_features()
-        && !features.contains(EfiLoaderFeatures::RandomSeed)
-    {
-        // FIXME: process random seed then on the disk.
-        info!("Random seed is available, but lanzaboote does not support it yet.");
-    }
-
     if export_efi_variables(STUB_NAME).is_err() {
         warn!(
             "Failed to export stub EFI variables, some features related to measured boot will not be available"
@@ -90,6 +85,8 @@ fn main() -> Status {
 
         if let Ok(image_fs) = image_fs {
             let mut filesystem = uefi::fs::FileSystem::new(image_fs);
+            random_seed_uefi::refresh_random_seed(&mut filesystem);
+
             let default_dropin_directory;
 
             if let Some(loaded_image_path) = pe_in_memory.file_path() {
